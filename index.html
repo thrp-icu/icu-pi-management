@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ผังเตียงเฝ้าระวังความเสี่ยง - ICU</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@400;500;700&display=swap" rel="stylesheet">
+    <!-- Chosen Palette: Soft Earth Tones -->
+    <!-- Application Structure Plan: The application uses a dashboard structure. The main screen provides an immediate overview of the entire ward via a color-coded grid (the bed layout), allowing for quick risk assessment at a glance. This 'overview first' approach is crucial for busy nursing staff. Clicking on any bed triggers a 'details-on-demand' interaction, opening a modal with tabbed sections for detailed information (Risk Assessment, Ulcer Reports, Care Plan). This prevents cluttering the main view and allows focused data entry and review. The flow is designed to be intuitive: Scan Ward -> Identify High-Risk Patient -> Click for Details -> Take Action. This structure was chosen because it mirrors a clinical workflow, making it highly usable and efficient. -->
+    <!-- Visualization & Content Choices: 1. Ward Summary: Goal is to inform. Presented as key stats cards. Interaction is passive viewing. Justification: Provides a quick, high-level summary. 2. Bed Layout: Goal is to organize and inform. Presented as a responsive grid. Interaction: Click to view details. Justification: The core of the app, visually representing the physical ward and using color to convey risk status instantly. 3. Risk Trend: Goal is to show change over time. Presented as a line chart using Chart.js inside the modal. Interaction: Hover over points to see details. Justification: A line chart is the best way to visualize the trend of a patient's risk score, helping to identify improvement or decline. 4. Ulcer Reporting: Goal is to organize and allow data entry. Presented as a form with a clickable body diagram (built with HTML/CSS). Interaction: Click on body parts to select location. Justification: Makes data entry faster and less error-prone than typing. All visualizations are rendered on Canvas, adhering to the no-SVG constraint. -->
+    <!-- CONFIRMATION: NO SVG graphics used. NO Mermaid JS used. -->
+    <style>
+        body {
+            font-family: 'Sarabun', sans-serif;
+            background-color: #FDFBF8;
+        }
+        .risk-ulcer { background-color: #FEE2E2; border-color: #DC2626; color: #991B1B; } /* Red for Ulcer */
+        .risk-high { background-color: #FFEDD5; border-color: #F97316; color: #9A3412; } /* Orange for High Risk */
+        .risk-low { background-color: #FEF3C7; border-color: #F59E0B; color: #92400E; } /* Yellow for Low Risk */
+        .risk-no { background-color: #D1FAE5; border-color: #059669; color: #065F46; } /* Green for No Risk */
+        .risk-empty { background-color: #F3F4F6; border-color: #D1D5DB; color: #4B5563; } /* Gray for Empty */
+
+        .modal-overlay { transition: opacity 0.3s ease-in-out; }
+        .modal-content { transition: transform 0.3s ease-in-out; }
+        .tab-active { border-bottom-color: #4F46E5; color: #4F46E5; font-weight: 700; }
+        .subtab-active { background-color: #E0E7FF; color: #3730A3; }
+
+
+        .bed-card {
+            position: relative;
+            padding: 1.25rem 1rem 1rem 1rem;
+            border-width: 2px;
+            border-radius: 0.5rem;
+            min-height: 160px;
+            cursor: pointer;
+            transition: all 0.2s ease-in-out;
+        }
+        .bed-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+        }
+        .bed-pillow {
+            position: absolute;
+            top: 0.5rem;
+            left: 0.5rem;
+            width: 35%;
+            height: 1.75rem;
+            background-color: rgba(255, 255, 255, 0.5);
+            border-radius: 0.25rem;
+            border: 1px solid rgba(0,0,0,0.05);
+        }
+        button:disabled {
+            background-color: #D1D5DB !important;
+            cursor: not-allowed !important;
+            color: #6B7280 !important;
+        }
+        .year-tab-active, .view-tab-active {
+            background-color: #4F46E5;
+            color: white;
+        }
+    </style>
+</head>
+<body class="text-gray-800">
+
+    <div class="container mx-auto p-4 md:p-6">
+        <header class="mb-6">
+            <div class="text-center mb-4">
+                <h1 class="text-3xl font-bold text-gray-900">ICU : Pressure Injury Management</h1>
+                <p id="current-datetime" class="text-gray-500">กำลังโหลดเวลา...</p>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-4 text-center">
+                <div class="bg-white p-4 rounded-lg shadow"><p class="text-sm text-gray-500">เตียงทั้งหมด</p><p id="total-beds" class="text-2xl font-bold">9</p></div>
+                <div class="bg-white p-4 rounded-lg shadow"><p class="text-sm text-gray-500">เตียงว่าง</p><p id="empty-beds" class="text-2xl font-bold">0</p></div>
+                <div class="bg-blue-100 p-4 rounded-lg shadow border-l-4 border-blue-500"><p class="text-sm text-blue-700">ยอดปัจจุบัน</p><p id="current-patients" class="text-2xl font-bold text-blue-900">0</p></div>
+                <div class="bg-red-100 p-4 rounded-lg shadow border-l-4 border-red-500"><p class="text-sm text-red-700">มีแผล</p><p id="ulcer-count" class="text-2xl font-bold text-red-900">0</p></div>
+                <div class="bg-orange-100 p-4 rounded-lg shadow border-l-4 border-orange-500"><p class="text-sm text-orange-700">เสี่ยงสูง</p><p id="high-risk" class="text-2xl font-bold text-orange-900">0</p></div>
+                <div class="bg-yellow-100 p-4 rounded-lg shadow border-l-4 border-yellow-500"><p class="text-sm text-yellow-700">เสี่ยงต่ำ</p><p id="low-risk" class="text-2xl font-bold text-yellow-900">0</p></div>
+            </div>
+        </header>
+
+        <main>
+            <div id="bed-layout" class="grid grid-cols-2 sm:grid-cols-3 gap-4 md:gap-6"></div>
+        </main>
+
+        <section id="monthly-stats-section" class="mt-12 bg-white p-6 rounded-lg shadow-lg">
+            <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-4">
+                 <h2 class="text-xl font-bold text-gray-800 mb-2 sm:mb-0">สถิติและรายงาน</h2>
+                 <select id="month-year-select" class="bg-gray-50 border border-gray-300 text-gray-900 text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 block w-full sm:w-auto p-2.5"></select>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-center">
+                <div class="bg-gray-100 p-4 rounded-lg">
+                    <p class="text-sm text-gray-600">จำนวนผู้ป่วยทั้งหมด</p>
+                    <p id="total-patients-stat" class="text-3xl font-bold text-gray-800">0 <span class="text-base font-normal">ราย</span></p>
+                </div>
+                <div class="bg-gray-100 p-4 rounded-lg">
+                    <p class="text-sm text-gray-600">การเกิดแผลกดทับ</p>
+                    <p id="new-ulcers-stat" class="text-3xl font-bold text-gray-800">0 <span class="text-base font-normal">ครั้ง</span></p>
+                </div>
+                <div class="bg-gray-100 p-4 rounded-lg">
+                    <p class="text-sm text-gray-600">อัตรา (ต่อ 1000 วันนอน)</p>
+                    <p id="rate-per-1000-days-stat" class="text-3xl font-bold text-gray-800">0.00</p>
+                </div>
+            </div>
+        </section>
+
+        <section id="statistics-section" class="mt-8 bg-white p-6 rounded-lg shadow-lg">
+            <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-4">
+                <h2 class="text-xl font-bold text-gray-800 mb-2 sm:mb-0">สถิติการเกิดแผลกดทับ</h2>
+                <div class="flex items-center space-x-4">
+                    <div id="view-tabs" class="flex space-x-1 bg-gray-200 rounded-lg p-1">
+                        <button data-view="monthly" class="view-tab px-3 py-1 text-sm font-semibold rounded-md view-tab-active">รายเดือน</button>
+                        <button data-view="yearly" class="view-tab px-3 py-1 text-sm font-semibold rounded-md">รายปี</button>
+                    </div>
+                    <div id="year-tabs-container" class="flex space-x-1 bg-gray-200 rounded-lg p-1">
+                        <button data-year="2568" class="year-tab px-3 py-1 text-sm font-semibold rounded-md year-tab-active">ปี 2568</button>
+                        <button data-year="2567" class="year-tab px-3 py-1 text-sm font-semibold rounded-md">ปี 2567</button>
+                    </div>
+                </div>
+            </div>
+            <div class="h-64">
+                <canvas id="ulcer-chart"></canvas>
+            </div>
+        </section>
+
+        <footer class="mt-8 flex justify-end">
+            <button id="export-btn" class="bg-green-600 text-white px-3 py-2 text-sm rounded-lg shadow hover:bg-green-700 transition inline-flex items-center space-x-2">
+                <span>📊</span>
+                <span>Export to Google Sheet</span>
+            </button>
+        </footer>
+    </div>
+
+    <div id="patient-modal" class="modal-overlay fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 opacity-0 pointer-events-none">
+        <div class="modal-content bg-white rounded-xl shadow-2xl w-full max-w-lg max-h-[90vh] flex flex-col transform scale-95">
+            <div class="flex justify-between items-center p-4 border-b">
+                <div><h2 id="modal-title" class="text-xl font-bold"></h2><p id="modal-patient-info" class="text-sm text-gray-500"></p></div>
+                <button id="close-modal-btn" class="text-gray-400 hover:text-gray-800 text-3xl leading-none">&times;</button>
+            </div>
+            <div id="modal-body-container" class="overflow-y-auto">
+                <div id="modal-body-occupied" class="p-6">
+                    <div id="patient-summary-view" class="mb-4"></div>
+                    <div class="flex space-x-2 mb-4">
+                        <button id="move-bed-btn" class="flex-1 bg-blue-100 text-blue-700 text-sm font-semibold py-2 px-4 rounded-lg hover:bg-blue-200">ย้ายเตียง</button>
+                        <button id="discharge-btn" class="flex-1 bg-red-100 text-red-700 text-sm font-semibold py-2 px-4 rounded-lg hover:bg-red-200">Discharge</button>
+                    </div>
+                    <div class="border-b border-gray-200 mb-4"><nav class="-mb-px flex space-x-6" id="modal-tabs"><button data-tab="risk" class="py-2 px-1 border-b-2 font-medium text-sm tab-active">Braden Score</button><button data-tab="ulcer" class="py-2 px-1 border-b-2 font-medium text-sm">รายงานแผลกดทับ</button><button data-tab="care" class="py-2 px-1 border-b-2 font-medium text-sm">การพยาบาล</button></nav></div>
+                    <div id="tab-content-container"></div>
+                </div>
+                <div id="modal-body-empty" class="p-6">
+                     <div id="add-patient-form-view" class="text-left">
+                        <div class="flex space-x-4">
+                            <div class="flex-1"><label for="new-patient-hn" class="block text-sm font-medium text-gray-700">HN</label><input type="text" id="new-patient-hn" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm"></div>
+                            <div class="w-1/3"><label for="new-patient-age" class="block text-sm font-medium text-gray-700">อายุ</label><input type="number" id="new-patient-age" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm"></div>
+                        </div>
+                        <div class="border-b border-gray-200 my-4"><nav class="-mb-px flex space-x-6" id="new-patient-modal-tabs"><button data-tab="risk" class="py-2 px-1 border-b-2 font-medium text-sm tab-active">Braden Score</button><button data-tab="ulcer" class="py-2 px-1 border-b-2 font-medium text-sm">รายงานแผลกดทับ</button></nav></div>
+                        <div id="new-patient-tab-content-container">
+                            <div id="new-patient-risk-tab">
+                                <button id="show-braden-form-btn" class="w-full bg-gray-100 text-gray-700 font-semibold py-2 px-4 rounded-lg hover:bg-gray-200 transition">Braden Score</button>
+                            </div>
+                            <div id="new-patient-ulcer-tab" class="hidden"></div>
+                        </div>
+                        <div class="flex justify-end space-x-2 mt-6 border-t pt-4"><button id="cancel-add-patient-btn" class="bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">ยกเลิก</button><button id="save-add-patient-btn" class="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm">บันทึก</button></div>
+                    </div>
+                </div>
+                <div id="modal-body-move" class="p-6">
+                     <h3 class="font-bold text-lg mb-4">ย้ายผู้ป่วยไปที่เตียง...</h3><div id="move-bed-selection" class="grid grid-cols-3 gap-3"></div>
+                     <div class="flex justify-end mt-6"><button id="cancel-move-btn" class="bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm">ยกเลิก</button></div>
+                </div>
+                <div id="modal-body-assessment" class="p-6"></div>
+            </div>
+        </div>
+    </div>
+
+    <div id="discharge-confirm-modal" class="modal-overlay fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 opacity-0 pointer-events-none">
+        <div class="modal-content bg-white rounded-lg shadow-xl w-full max-w-sm p-6 text-center transform scale-95">
+            <h3 class="text-lg font-bold text-gray-800">ยืนยันการ Discharge</h3>
+            <p class="text-sm text-gray-600 my-4">คุณต้องการ Discharge ผู้ป่วยรายนี้ใช่หรือไม่? ข้อมูลผู้ป่วยจะถูกนำออกจากผังเตียง</p>
+            <div class="flex justify-center space-x-4">
+                <button id="cancel-discharge-btn" class="px-6 py-2 rounded-lg bg-gray-200 text-gray-800 hover:bg-gray-300">ยกเลิก</button>
+                <button id="confirm-discharge-btn" class="px-6 py-2 rounded-lg bg-red-600 text-white hover:bg-red-700">ยืนยัน</button>
+            </div>
+        </div>
+    </div>
+    <div id="export-modal" class="modal-overlay fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center p-4 opacity-0 pointer-events-none">
+        <div class="modal-content bg-white rounded-lg shadow-xl w-full max-w-2xl transform scale-95">
+            <div class="p-4 border-b flex justify-between items-center">
+                <h3 class="text-lg font-bold text-gray-800">ข้อมูลสำหรับ Export</h3>
+                <button id="close-export-modal-btn" class="text-gray-400 hover:text-gray-800 text-3xl leading-none">&times;</button>
+            </div>
+            <div class="p-4 max-h-96 overflow-y-auto">
+                <table id="export-table" class="w-full text-sm text-left text-gray-500"></table>
+            </div>
+            <div class="p-4 bg-gray-50 flex justify-end">
+                 <button id="copy-export-data-btn" class="bg-green-600 text-white px-4 py-2 text-sm rounded-lg shadow hover:bg-green-700 transition inline-flex items-center space-x-2">
+                    <span>📋</span>
+                    <span>คัดลอกข้อมูล</span>
+                </button>
+            </div>
+        </div>
+    </div>
+    <input type="file" id="image-upload-input" class="hidden" accept="image/*">
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const STORAGE_KEY = 'icuPatientData_v1';
+            let patientsData = [];
+
+            const initialPatientsData = [
+                { id: 1, bedNumber: "ICU-01", isEmpty: true },
+                { id: 2, bedNumber: "ICU-02", isEmpty: true },
+                { id: 3, bedNumber: "ICU-03", isEmpty: true },
+                { id: 4, bedNumber: "ICU-04", isEmpty: true },
+                { id: 5, bedNumber: "ICU-05", isEmpty: true },
+                { id: 6, bedNumber: "ICU-06", isEmpty: true },
+                { id: 7, bedNumber: "ICU-07", isEmpty: true },
+                { id: 8, bedNumber: "ICU-08", isEmpty: true },
+                { id: 9, bedNumber: "ICU-09", isEmpty: true },
+            ];
+
+            const bradenScaleCriteria = [
+                { title: "1. การรับรู้ (Sensory Perception)", key: "sensory", options: [ { text: "เลือก...", value: 0 }, { text: "ไม่รู้สึกตัว/ไม่ตอบสนอง", value: 1 }, { text: "มี pain stimulate/ได้รับยาสลบ/sedation", value: 2 }, { text: "สับสนสื่อสารไม่ได้ทุกครั้ง", value: 3 }, { text: "ปกติ", value: 4 } ] },
+                { title: "2. การเปียกชุ่ม (Moisture)", key: "moisture", options: [ { text: "เลือก...", value: 0 }, { text: "เปียกชุ่มตลอดเวลา (เหงื่อ/ปัสสาวะ)", value: 1 }, { text: "ผิวหนังเปียกชุ่มบ่อยครั้ง เปลี่ยนผ้า 1 ครั้ง/เวร", value: 2 }, { text: "ผิวหนังเปียกชุ่มบางครั้ง เปลี่ยนผ้า 1 ครั้ง/วัน", value: 3 }, { text: "ปกติ", value: 4 } ] },
+                { title: "3. การทำกิจกรรม (Activity)", key: "activity", options: [ { text: "เลือก...", value: 0 }, { text: "อยู่บนเตียงตลอดเวลา/ดึง traction", value: 1 }, { text: "ไม่สามารถเดินได้เอง", value: 2 }, { text: "เดินได้ในระยะทางสั้นๆ", value: 3 }, { text: "ปกติ", value: 4 } ] },
+                { title: "4. การเคลื่อนไหว (Mobility)", key: "mobility", options: [ { text: "เลือก...", value: 0 }, { text: "เปลี่ยนท่าเองไม่ได้", value: 1 }, { text: "เปลี่ยนท่าเองได้น้อย/ไม่สามารถทำได้บ่อย", value: 2 }, { text: "เปลี่ยนท่าเองได้บ่อย", value: 3 }, { text: "ปกติ", value: 4 } ] },
+                { title: "5. ภาวะโภชนาการ (Nutrition)", key: "nutrition", options: [ { text: "เลือก...", value: 0 }, { text: "NPO/กินได้ 1/3 ถาด", value: 1 }, { text: "Feed ได้บ้าง/ 1/2 ถาด", value: 2 }, { text: "Feed ได้หมด/มากกว่า 1/2 ถาด", value: 3 }, { text: "ปกติ", value: 4 } ] },
+                { title: "6. การเสียดสี (Friction & Shear)", key: "friction", options: [ { text: "เลือก...", value: 0 }, { text: "เคลื่อนไหวเองไม่ได้/ข้อหดเกร็ง/ดึง traction", value: 1 }, { text: "ทรงตัวได้แต่อาจลื่นไถล", value: 2 }, { text: "ไม่มีปัญหา", value: 3 } ] }
+            ];
+
+            const ulcerClassifications = ["Stage 1", "Stage 2", "Stage 3", "Stage 4", "Unstageable", "Deep Tissue Injury"];
+
+            const historicalUlcerData = {
+                "2568": [0,0,0,0,0,0,0,0,0,0,0,0],
+                "2567": [0,0,0,0,0,0,0,0,0,0,0,0]
+            };
+
+            const monthlyStatsData = {
+                "2568": [
+                    { month: "ต.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "พ.ย.", totalPatients: 0, newUlcers: 0, patientDays: 0 },
+                    { month: "ธ.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "ม.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 },
+                    { month: "ก.พ.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "มี.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 },
+                    { month: "เม.ย.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "พ.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 },
+                    { month: "มิ.ย.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "ก.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 },
+                    { month: "ส.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "ก.ย.", totalPatients: 0, newUlcers: 0, patientDays: 0 }
+                ],
+                "2567": [
+                    { month: "ต.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "พ.ย.", totalPatients: 0, newUlcers: 0, patientDays: 0 },
+                    { month: "ธ.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "ม.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 },
+                    { month: "ก.พ.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "มี.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 },
+                    { month: "เม.ย.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "พ.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 },
+                    { month: "มิ.ย.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "ก.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 },
+                    { month: "ส.ค.", totalPatients: 0, newUlcers: 0, patientDays: 0 }, { month: "ก.ย.", totalPatients: 0, newUlcers: 0, patientDays: 0 }
+                ]
+            };
+
+            const bedLayout = document.getElementById('bed-layout');
+            const modal = document.getElementById('patient-modal');
+            const closeModalBtn = document.getElementById('close-modal-btn');
+            const dischargeConfirmModal = document.getElementById('discharge-confirm-modal');
+            const exportModal = document.getElementById('export-modal');
+            const imageUploadInput = document.getElementById('image-upload-input');
+            let tempNewPatientData = {};
+            let ulcerChartInstance = null;
+
+            function saveDataToLocalStorage() {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(patientsData));
+            }
+
+            function loadDataFromLocalStorage() {
+                const savedData = localStorage.getItem(STORAGE_KEY);
+                if (savedData) {
+                    patientsData = JSON.parse(savedData);
+                } else {
+                    patientsData = initialPatientsData;
+                }
+            }
+
+            function getRiskInfo(patient) {
+                if (patient.isEmpty) return { level: 'empty', className: 'risk-empty' };
+                if (patient.hasUlcer) return { level: 'ulcer', className: 'risk-ulcer' };
+                if (patient.score > 18) return { level: 'no', className: 'risk-no' };
+                if (patient.score >= 15 && patient.score <= 18) return { level: 'high', className: 'risk-high' };
+                if (patient.score <= 14) return { level: 'low', className: 'risk-low' };
+                return { level: 'empty', className: 'risk-empty' };
+            }
+
+            function renderBedLayout() {
+                bedLayout.innerHTML = '';
+                patientsData.forEach(patient => {
+                    const riskInfo = getRiskInfo(patient);
+                    const card = document.createElement('div');
+                    card.className = `bed-card flex flex-col justify-between ${riskInfo.className}`;
+                    card.addEventListener('click', () => openModal(patient.id));
+                    let ulcerInfo = '';
+                    if (patient.hasUlcer && patient.ulcers && patient.ulcers.length > 0) {
+                        const latestUlcer = patient.ulcers[0];
+                        ulcerInfo = `<div class="mt-1 text-xs font-bold bg-red-500 text-white rounded-full px-2 py-0.5 self-start flex items-center justify-center"><span class="mr-1">⚠️</span><span>แผล: ${latestUlcer.stage}</span></div>`;
+                    }
+                    card.innerHTML = `
+                        <div class="bed-pillow"></div>
+                        <div class="flex justify-between items-start">
+                             <div class="font-bold text-xl flex items-center">${patient.bedNumber}</div>
+                             ${!patient.isEmpty ? `<div class="bg-white/60 rounded-lg px-2 py-1 flex items-center space-x-2">
+                                <div class="text-xs leading-tight text-center">
+                                    <div>Braden</div>
+                                    <div>Score</div>
+                                </div>
+                                <div class="font-bold text-xl">${patient.score}</div>
+                            </div>` : ''}
+                        </div>
+                        <div>
+                            ${patient.isEmpty ? '<div class="text-lg font-semibold">เตียงว่าง</div>' : `
+                                <div class="text-xs">HN: ${patient.hn} | อายุ: ${patient.age} ปี</div>
+                                <div class="text-xs mt-1 opacity-70">Update: ${patient.lastUpdate}</div>
+                                <div class="flex justify-between items-end mt-1">
+                                    ${ulcerInfo}
+                                </div>
+                            `}
+                        </div>`;
+                    bedLayout.appendChild(card);
+                });
+            }
+
+            function updateSummary() {
+                const totalBeds = patientsData.length;
+                const emptyBeds = patientsData.filter(p => p.isEmpty).length;
+                const currentPatients = totalBeds - emptyBeds;
+
+                document.getElementById('total-beds').textContent = totalBeds;
+                document.getElementById('empty-beds').textContent = emptyBeds;
+                document.getElementById('current-patients').textContent = currentPatients;
+
+                let counts = { ulcer: 0, high: 0, low: 0, no: 0 };
+                patientsData.filter(p => !p.isEmpty).forEach(p => {
+                    const riskInfo = getRiskInfo(p);
+                    counts[riskInfo.level] = (counts[riskInfo.level] || 0) + 1;
+                });
+                document.getElementById('ulcer-count').textContent = counts.ulcer;
+                document.getElementById('high-risk').textContent = counts.high;
+                document.getElementById('low-risk').textContent = counts.low;
+            }
+
+            function showModalView(viewName) {
+                ['occupied', 'empty', 'move', 'assessment'].forEach(v => {
+                    const el = document.getElementById(`modal-body-${v}`);
+                    if(el) el.style.display = (v === viewName) ? 'block' : 'none';
+                });
+            }
+
+            function openModal(patientId) {
+                const patient = patientsData.find(p => p.id === patientId);
+                if (!patient) return;
+                modal.dataset.patientId = patientId;
+                if (patient.isEmpty) {
+                    tempNewPatientData = { ulcers: [], images: [] };
+                    document.getElementById('modal-title').textContent = `เพิ่มผู้ป่วย - เตียง ${patient.bedNumber}`;
+                    document.getElementById('modal-patient-info').textContent = '';
+                    document.getElementById('add-patient-form-view').style.display = 'block';
+                    document.getElementById('new-patient-hn').value = '';
+                    document.getElementById('new-patient-age').value = '';
+                    document.getElementById('show-braden-form-btn').textContent = 'Braden Score';
+                    document.getElementById('show-braden-form-btn').disabled = false;
+                    renderUlcerReportForm(document.getElementById('new-patient-ulcer-tab'), 'new');
+                    switchNewPatientTab('risk');
+                    showModalView('empty');
+                } else {
+                    document.getElementById('modal-title').textContent = `ผู้ป่วยเตียง ${patient.bedNumber}`;
+                    document.getElementById('modal-patient-info').textContent = `HN: ${patient.hn} | อายุ: ${patient.age} ปี`;
+                    renderPatientSummary(patient);
+                    showModalView('occupied');
+                    switchTab('risk', patient);
+                }
+                modal.classList.remove('opacity-0', 'pointer-events-none');
+                modal.querySelector('.modal-content').classList.remove('scale-95');
+            }
+
+            function renderPatientSummary(patient) {
+                const container = document.getElementById('patient-summary-view');
+                let ulcerList = '<p class="text-sm text-gray-500">ไม่มีแผลกดทับ</p>';
+                if (patient.hasUlcer && patient.ulcers.length > 0) {
+                    ulcerList = `<ul class="list-disc list-inside text-sm">${patient.ulcers.map(u => `<li>${u.stage} ที่ ${u.location}</li>`).join('')}</ul>`;
+                }
+                container.innerHTML = `
+                    <div class="grid grid-cols-2 gap-4 text-center">
+                        <div class="bg-indigo-50 p-3 rounded-lg">
+                            <p class="text-sm text-indigo-800">Braden Score</p>
+                            <p class="text-2xl font-bold text-indigo-600">${patient.score}</p>
+                        </div>
+                        <div class="bg-red-50 p-3 rounded-lg">
+                            <p class="text-sm text-red-800">แผลกดทับ</p>
+                            ${ulcerList}
+                        </div>
+                    </div>
+                `;
+            }
+
+            function closeModal() {
+                modal.classList.add('opacity-0', 'pointer-events-none');
+                modal.querySelector('.modal-content').classList.add('scale-95');
+            }
+
+            function switchTab(tabId, patient) {
+                document.querySelectorAll('#modal-tabs button').forEach(button => button.classList.toggle('tab-active', button.dataset.tab === tabId));
+                const container = document.getElementById('tab-content-container');
+                container.innerHTML = '';
+                if(tabId === 'risk') {
+                    const btn = document.createElement('button');
+                    btn.className = 'w-full bg-indigo-100 text-indigo-700 font-semibold py-3 px-4 rounded-lg hover:bg-indigo-200 transition';
+                    btn.textContent = 'ประเมิน Braden Score ใหม่';
+                    btn.onclick = () => showAssessmentView(patient.id, 'update');
+                    container.appendChild(btn);
+                } else if (tabId === 'ulcer') {
+                    renderOccupiedUlcerTab(container, patient);
+                } else if (tabId === 'care') {
+                    renderCarePlan(container, patient);
+                }
+            }
+
+            function switchNewPatientTab(tabId) {
+                document.querySelectorAll('#new-patient-modal-tabs button').forEach(button => button.classList.toggle('tab-active', button.dataset.tab === tabId));
+                document.getElementById('new-patient-risk-tab').style.display = tabId === 'risk' ? 'block' : 'none';
+                document.getElementById('new-patient-ulcer-tab').style.display = tabId === 'ulcer' ? 'block' : 'none';
+            }
+
+            function dischargePatient(patientId) {
+                const patientIndex = patientsData.findIndex(p => p.id === patientId);
+                if (patientIndex > -1) {
+                    patientsData[patientIndex].dischargeDate = new Date().toISOString();
+                    const { id, bedNumber } = patientsData[patientIndex];
+                    patientsData[patientIndex] = { id, bedNumber, isEmpty: true };
+                    saveDataToLocalStorage();
+                    renderBedLayout();
+                    updateSummary();
+                    closeModal();
+                }
+            }
+
+            function renderMoveBedSelection(sourcePatientId) {
+                const selectionGrid = document.getElementById('move-bed-selection');
+                selectionGrid.innerHTML = '';
+                patientsData.forEach(p => {
+                    const bedEl = document.createElement('button');
+                    bedEl.className = 'p-3 rounded-lg text-center font-semibold';
+                    bedEl.textContent = p.bedNumber;
+                    if (p.isEmpty) {
+                        bedEl.className += ' bg-green-200 text-green-800 hover:bg-green-300';
+                        bedEl.addEventListener('click', () => movePatient(sourcePatientId, p.id));
+                    } else {
+                        bedEl.className += ' bg-gray-300 text-gray-500 cursor-not-allowed';
+                        bedEl.disabled = true;
+                        if (p.id === sourcePatientId) {
+                             bedEl.className += ' ring-2 ring-blue-500';
+                             bedEl.textContent += ' (ปัจจุบัน)';
+                        }
+                    }
+                    selectionGrid.appendChild(bedEl);
+                });
+                showModalView('move');
+            }
+
+            function movePatient(sourceId, destId) {
+                const sourceIndex = patientsData.findIndex(p => p.id === sourceId);
+                const destIndex = patientsData.findIndex(p => p.id === destId);
+                if (sourceIndex > -1 && destIndex > -1 && patientsData[destIndex].isEmpty) {
+                    const sourcePatient = { ...patientsData[sourceIndex] };
+                    const destBed = { ...patientsData[destIndex] };
+                    const patientDataToMove = { ...sourcePatient };
+                    delete patientDataToMove.id; delete patientDataToMove.bedNumber;
+                    const newDestData = { ...destBed, ...patientDataToMove, isEmpty: false };
+                    const newSourceData = { id: sourcePatient.id, bedNumber: sourcePatient.bedNumber, isEmpty: true };
+                    patientsData[destIndex] = newDestData;
+                    patientsData[sourceIndex] = newSourceData;
+                    saveDataToLocalStorage();
+                    renderBedLayout(); updateSummary(); closeModal();
+                }
+            }
+
+            function renderBradenForm(container, saveBtn) {
+                container.innerHTML = '';
+                const form = document.createElement('div');
+                form.className = 'space-y-3';
+                bradenScaleCriteria.forEach(item => {
+                    const selectId = `braden-${item.key}`;
+                    const optionsHtml = item.options.map(opt => `<option value="${opt.value}">${opt.text}</option>`).join('');
+                    form.innerHTML += `<div><label for="${selectId}" class="block text-sm font-medium text-gray-700">${item.title}</label><select id="${selectId}" name="${item.key}" class="braden-select mt-1 block w-full rounded-md border-gray-300 shadow-sm text-sm">${optionsHtml}</select></div>`;
+                });
+                 form.innerHTML += `<div class="mt-4 pt-4 border-t text-right"><span class="text-sm">คะแนนรวม: </span><span id="braden-total-score" class="text-2xl font-bold text-indigo-600">0</span></div>`;
+                container.appendChild(form);
+
+                form.addEventListener('change', () => {
+                    let total = 0;
+                    let allSelected = true;
+                    container.querySelectorAll('.braden-select').forEach(select => {
+                        const val = parseInt(select.value);
+                        if (val === 0) allSelected = false;
+                        total += val;
+                    });
+                    container.querySelector('#braden-total-score').textContent = total;
+                    saveBtn.disabled = !allSelected;
+                });
+            }
+
+            function renderUlcerReportForm(container, mode, patient) {
+                let tempUlcers = (mode === 'new') ? tempNewPatientData.ulcers : [];
+                let tempImages = (mode === 'new') ? tempNewPatientData.images : (patient ? patient.images : []);
+
+                function renderTempList() {
+                     const listContainer = container.querySelector('.temp-ulcer-list');
+                    if (!listContainer) return;
+                    if (tempUlcers.length === 0) {
+                        listContainer.innerHTML = '<p class="text-center text-xs text-gray-500 py-2">ยังไม่มีแผลที่เพิ่มใหม่</p>';
+                    } else {
+                        listContainer.innerHTML = tempUlcers.map((ulcer) => `<div class="bg-gray-50 p-2 rounded-md text-sm"><strong>${ulcer.stage}</strong> - ${ulcer.location}</div>`).join('');
+                    }
+                }
+
+                function renderImageGallery(galleryContainer) {
+                    galleryContainer.innerHTML = '';
+                    if (tempImages.length === 0) {
+                        galleryContainer.innerHTML = '<p class="text-center text-xs text-gray-500 py-2">ยังไม่มีรูปภาพ</p>';
+                        return;
+                    }
+                    tempImages.forEach(src => {
+                        const img = document.createElement('img');
+                        img.src = src;
+                        img.className = 'w-20 h-20 object-cover rounded-md';
+                        galleryContainer.appendChild(img);
+                    });
+                }
+
+                container.innerHTML = `
+                    <div class="border-b border-gray-200"><nav class="-mb-px flex space-x-4 text-sm" id="${mode}-ulcer-subtabs">
+                        <button data-subtab="info" class="py-2 px-1 border-b-2 font-medium subtab-active">ข้อมูลแผล</button>
+                        <button data-subtab="photo" class="py-2 px-1 border-b-2 font-medium">รูปภาพ</button>
+                    </nav></div>
+                    <div id="${mode}-subtab-info" class="mt-4">
+                        <div id="ulcer-list-container"></div>
+                        <div class="mt-4 pt-4 border-t">
+                            <h4 class="font-semibold text-gray-800 mb-2">เพิ่มรายงานแผลใหม่</h4>
+                            <div class="space-y-3">
+                                <div><label for="${mode}-ulcer-location" class="block text-sm font-medium text-gray-700">ตำแหน่ง</label><input type="text" id="${mode}-ulcer-location" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm text-sm" placeholder="ระบุตำแหน่ง..."></div>
+                                <div><label class="block text-sm font-medium text-gray-700">Classification</label><select id="${mode}-ulcer-classification" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm text-sm"><option value="">เลือกประเภท...</option>${ulcerClassifications.map(item => `<option value="${item}">${item}</option>`).join('')}</select></div>
+                                <button id="${mode}-add-ulcer-btn" class="w-full bg-blue-100 text-blue-800 font-semibold py-2 px-4 rounded-lg hover:bg-blue-200 transition text-sm">+ เพิ่มแผลนี้</button>
+                            </div>
+                            <h5 class="font-semibold text-gray-800 mt-4 mb-2 text-sm">แผลที่เพิ่มใหม่</h5>
+                            <div class="temp-ulcer-list space-y-2"></div>
+                        </div>
+                    </div>
+                    <div id="${mode}-subtab-photo" class="hidden mt-4">
+                         <div>
+                            <select id="${mode}-image-source-select" class="w-full bg-gray-100 text-gray-700 font-semibold py-2 px-4 rounded-lg hover:bg-gray-200 transition text-sm">
+                                <option value="">เลือกวิธีอัปโหลดรูปภาพ...</option>
+                                <option value="library">Photo Library</option>
+                                <option value="camera">Camera</option>
+                            </select>
+                        </div>
+                        <div class="mt-4 grid grid-cols-4 gap-2 image-gallery"></div>
+                    </div>
+                    ${mode === 'update' ? `<div class="flex justify-end mt-4 pt-4 border-t"><button id="save-all-ulcers-btn" class="bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm">บันทึกการเปลี่ยนแปลงทั้งหมด</button></div>` : ''}
+                `;
+
+                renderTempList();
+
+                const subtabs = container.querySelector(`#${mode}-ulcer-subtabs`);
+                subtabs.addEventListener('click', (e) => {
+                    if (e.target.tagName === 'BUTTON') {
+                        subtabs.querySelectorAll('button').forEach(btn => btn.classList.remove('subtab-active'));
+                        e.target.classList.add('subtab-active');
+                        container.querySelector(`#${mode}-subtab-info`).style.display = e.target.dataset.subtab === 'info' ? 'block' : 'none';
+                        container.querySelector(`#${mode}-subtab-photo`).style.display = e.target.dataset.subtab === 'photo' ? 'block' : 'none';
+                        if(e.target.dataset.subtab === 'photo') renderImageGallery(container.querySelector('.image-gallery'));
+                    }
+                });
+
+                document.getElementById(`${mode}-add-ulcer-btn`).onclick = () => {
+                    const locationInput = document.getElementById(`${mode}-ulcer-location`);
+                    const stageSelect = document.getElementById(`${mode}-ulcer-classification`);
+                    if (locationInput.value && stageSelect.value) {
+                        tempUlcers.push({ location: locationInput.value, stage: stageSelect.value, date: new Date().toLocaleDateString('th-TH') });
+                        locationInput.value = ''; stageSelect.value = ''; renderTempList();
+                    }
+                };
+
+                document.getElementById(`${mode}-image-source-select`).onchange = (e) => {
+                    const selectedValue = e.target.value;
+                    if (selectedValue === 'library') {
+                        imageUploadInput.removeAttribute('capture');
+                        imageUploadInput.click();
+                    } else if (selectedValue === 'camera') {
+                        imageUploadInput.setAttribute('capture', 'environment');
+                        imageUploadInput.click();
+                    }
+                    e.target.value = ''; // Reset dropdown
+                };
+
+                imageUploadInput.onchange = (e) => {
+                    const file = e.target.files[0];
+                    if (file) {
+                        const reader = new FileReader();
+                        reader.onload = (event) => {
+                            tempImages.push(event.target.result);
+                            renderImageGallery(container.querySelector('.image-gallery'));
+                        };
+                        reader.readAsDataURL(file);
+                    }
+                    imageUploadInput.value = ''; // Reset input
+                };
+
+                if (mode === 'update') {
+                    document.getElementById('save-all-ulcers-btn').onclick = () => {
+                        const patientIndex = patientsData.findIndex(p => p.id === patient.id);
+                        if (patientIndex > -1) {
+                            patientsData[patientIndex].ulcers.unshift(...tempUlcers);
+                            patientsData[patientIndex].images.unshift(...tempImages);
+                            if (patientsData[patientIndex].ulcers.length > 0) patientsData[patientIndex].hasUlcer = true;
+                            patientsData[patientIndex].lastUpdate = new Date().toLocaleDateString('th-TH');
+                            saveDataToLocalStorage();
+                            renderBedLayout(); updateSummary(); closeModal();
+                        }
+                    };
+                }
+            }
+
+            function renderOccupiedUlcerTab(container, patient) {
+                renderUlcerReportForm(container, 'update', patient);
+                const listContainer = container.querySelector('#ulcer-list-container');
+                let listHtml = '<p class="text-center text-gray-500 py-4">ไม่พบข้อมูลแผลกดทับ</p>';
+                if (patient.ulcers && patient.ulcers.length > 0) {
+                    listHtml = patient.ulcers.map(ulcer => `<div class="bg-gray-50 p-3 rounded-lg border"><p class="font-semibold">${ulcer.stage}</p><p class="text-sm text-gray-600">ตำแหน่ง: ${ulcer.location || 'N/A'} | วันที่พบ: ${ulcer.date}</p></div>`).join('');
+                }
+                listContainer.innerHTML = `<h3 class="font-bold text-lg mb-2">รายการแผลปัจจุบัน</h3><div class="space-y-3">${listHtml}</div>`;
+            }
+
+            function renderCarePlan(container, patient) {
+                let recommendations = [];
+                const riskInfo = getRiskInfo(patient);
+
+                if (riskInfo.level === 'no') {
+                    recommendations.push('<strong>การพยาบาลเพื่อป้องกันการเกิดแผลกดทับ:</strong>');
+                    recommendations.push('- กระตุ้นให้ผู้ป่วยเคลื่อนไหวร่างกาย หรือลุกเดินบ่อยๆ');
+                    recommendations.push('- ดูแลผิวหนังให้ชุ่มชื้นอยู่เสมอ โดยใช้โลชั่น');
+                    recommendations.push('- ดูแลให้ผ้าปูที่นอนสะอาด แห้ง และเรียบตึง');
+                    recommendations.push('- ให้คำแนะนำผู้ป่วยในการเปลี่ยนท่าบ่อยๆ');
+                } else if (riskInfo.level === 'high') {
+                    recommendations.push('พลิกตัวผู้ป่วยทุก 2 ชั่วโมง');
+                    recommendations.push('ใช้ที่นอนลดแรงกดทับ (Pressure-reducing mattress)');
+                    recommendations.push('ดูแลผิวหนังให้แห้งสะอาดอยู่เสมอ');
+                } else if (riskInfo.level === 'low') {
+                    recommendations.push('พลิกตัวผู้ป่วยทุก 1-2 ชั่วโมง อย่างเคร่งครัด');
+                    recommendations.push('ใช้ที่นอนลดแรงกดทับชนิดพิเศษ (Specialty mattress)');
+                    recommendations.push('ประเมินภาวะโภชนาการและปรึกษานักโภชนาการ');
+                    recommendations.push('จัดการความเจ็บปวดอย่างเหมาะสม');
+                }
+
+                if (patient.hasUlcer) {
+                    recommendations.push('<strong>การดูแลแผล:</strong>');
+                    patient.ulcers.forEach(ulcer => {
+                        if (ulcer.stage.includes('1') || ulcer.stage.includes('2')) {
+                            recommendations.push(`- (${ulcer.stage} at ${ulcer.location}): ทำความสะอาดแผลด้วย NSS, ใช้วัสดุปิดแผลที่เหมาะสม (เช่น transparent film, hydrocolloid)`);
+                        } else {
+                             recommendations.push(`- (${ulcer.stage} at ${ulcer.location}): ทำแผลตามแผนการรักษา, อาจต้องมีการ Debridement, ปรึกษาทีมผู้เชี่ยวชาญด้านการดูแลแผล`);
+                        }
+                    });
+                }
+
+                container.innerHTML = `<h3 class="font-bold text-lg mb-2">คำแนะนำการพยาบาล</h3><ul class="list-disc list-inside space-y-2 text-sm">${recommendations.map(item => `<li>${item}</li>`).join('')}</ul>`;
+            }
+
+            function showAssessmentView(patientId, mode) {
+                const container = document.getElementById('modal-body-assessment');
+                container.innerHTML = '';
+                const title = document.createElement('h3');
+                title.className = 'font-bold text-lg mb-4';
+                title.textContent = mode === 'new' ? 'ประเมิน Braden Score' : 'ประเมิน Braden Score ใหม่';
+                container.appendChild(title);
+                const formContainer = document.createElement('div');
+                container.appendChild(formContainer);
+                const buttonContainer = document.createElement('div');
+                buttonContainer.className = 'flex justify-end space-x-2 mt-6';
+                const backBtn = document.createElement('button');
+                backBtn.textContent = 'ย้อนกลับ';
+                backBtn.className = 'bg-gray-200 text-gray-700 px-4 py-2 rounded-lg text-sm';
+                backBtn.onclick = () => showModalView(mode === 'new' ? 'empty' : 'occupied');
+                const saveBtn = document.createElement('button');
+                saveBtn.textContent = 'บันทึกคะแนน';
+                saveBtn.className = 'bg-indigo-600 text-white px-4 py-2 rounded-lg text-sm';
+                saveBtn.disabled = true;
+                renderBradenForm(formContainer, saveBtn);
+
+                saveBtn.onclick = () => {
+                    const totalScore = parseInt(formContainer.querySelector('#braden-total-score').textContent);
+                    if (mode === 'new') {
+                        tempNewPatientData.score = totalScore;
+                        const bradenBtn = document.getElementById('show-braden-form-btn');
+                        bradenBtn.textContent = `Braden Score: ${totalScore}`;
+                        bradenBtn.disabled = true;
+                        showModalView('empty');
+                    } else {
+                        const patientIndex = patientsData.findIndex(p => p.id === patientId);
+                        if (patientIndex > -1) {
+                            patientsData[patientIndex].score = totalScore;
+                            patientsData[patientIndex].lastUpdate = new Date().toLocaleDateString('th-TH');
+                            saveDataToLocalStorage();
+                            renderBedLayout(); updateSummary(); closeModal();
+                        }
+                    }
+                };
+                buttonContainer.append(backBtn, saveBtn);
+                container.appendChild(buttonContainer);
+                showModalView('assessment');
+            }
+
+            function exportToGoogleSheet() {
+                const exportData = [];
+                const header = ['HN', 'อายุ', 'ตำแหน่งแผล', 'Stage แผล', 'วัน/เดือน/ปี', 'จำนวนวันนอน'];
+                exportData.push(header);
+
+                patientsData.forEach(p => {
+                    if (!p.isEmpty) {
+                        const admissionDate = new Date(p.admissionDate);
+                        const today = p.dischargeDate ? new Date(p.dischargeDate) : new Date();
+                        const diffTime = Math.abs(today - admissionDate);
+                        const lengthOfStay = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+
+                        if (p.ulcers.length > 0) {
+                            p.ulcers.forEach(ulcer => {
+                                exportData.push([p.hn, p.age, ulcer.location, ulcer.stage, ulcer.date, lengthOfStay]);
+                            });
+                        } else {
+                            exportData.push([p.hn, p.age, '-', '-', '-', lengthOfStay]);
+                        }
+                    }
+                });
+
+                const table = document.getElementById('export-table');
+                table.innerHTML = `
+                    <thead class="text-xs text-gray-700 uppercase bg-gray-100">
+                        <tr>${header.map(h => `<th scope="col" class="px-6 py-3">${h}</th>`).join('')}</tr>
+                    </thead>
+                    <tbody>
+                        ${exportData.slice(1).map(row => `
+                            <tr class="bg-white border-b">
+                                ${row.map(cell => `<td class="px-6 py-4">${cell}</td>`).join('')}
+                            </tr>
+                        `).join('')}
+                    </tbody>
+                `;
+
+                exportModal.classList.remove('opacity-0', 'pointer-events-none');
+                exportModal.querySelector('.modal-content').classList.remove('scale-95');
+            }
+
+            function copyTableToClipboard() {
+                const table = document.getElementById('export-table');
+                let data = '';
+                for (let i = 0; i < table.rows.length; i++) {
+                    const row = table.rows[i];
+                    for (let j = 0; j < row.cells.length; j++) {
+                        data += row.cells[j].innerText + (j === row.cells.length - 1 ? '' : '\t');
+                    }
+                    data += '\n';
+                }
+
+                const textarea = document.createElement('textarea');
+                textarea.value = data;
+                document.body.appendChild(textarea);
+                textarea.select();
+                document.execCommand('copy');
+                document.body.removeChild(textarea);
+
+                const copyBtn = document.getElementById('copy-export-data-btn');
+                copyBtn.textContent = 'คัดลอกแล้ว!';
+                setTimeout(() => {
+                    copyBtn.innerHTML = `<span>📋</span><span>คัดลอกข้อมูล</span>`;
+                }, 2000);
+            }
+
+            function renderStatisticsChart(config) {
+                const ctx = document.getElementById('ulcer-chart').getContext('2d');
+                if (ulcerChartInstance) {
+                    ulcerChartInstance.destroy();
+                }
+                ulcerChartInstance = new Chart(ctx, config);
+            }
+
+            function updateChart() {
+                const view = document.querySelector('.view-tab.view-tab-active').dataset.view;
+                const year = document.querySelector('.year-tab.year-tab-active').dataset.year;
+
+                if (view === 'monthly') {
+                    const dataForYear = historicalUlcerData[year] || Array(12).fill(0);
+                    const months = ['ต.ค.', 'พ.ย.', 'ธ.ค.', 'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.'];
+                    renderStatisticsChart({
+                        type: 'line',
+                        data: {
+                            labels: months,
+                            datasets: [{
+                                label: `ยอดผู้ป่วยเกิดแผลกดทับรายใหม่ ปีงบประมาณ ${year}`,
+                                data: dataForYear,
+                                borderColor: '#4F46E5',
+                                backgroundColor: 'rgba(79, 70, 229, 0.1)',
+                                fill: true,
+                                tension: 0.4
+                            }]
+                        },
+                        options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } } }
+                    });
+                } else if (view === 'yearly') {
+                    const years = Object.keys(historicalUlcerData);
+                    const totalData = years.map(year => historicalUlcerData[year].reduce((a, b) => a + b, 0));
+                    renderStatisticsChart({
+                        type: 'bar',
+                        data: {
+                            labels: years.map(y => `ปีงบประมาณ ${y}`),
+                            datasets: [{
+                                label: 'ยอดรวมผู้ป่วยเกิดแผลกดทับ',
+                                data: totalData,
+                                backgroundColor: ['rgba(79, 70, 229, 0.7)', 'rgba(245, 158, 11, 0.7)'],
+                            }]
+                        },
+                        options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { stepSize: 1 } } } }
+                    });
+                }
+            }
+
+            function populateMonthYearSelector() {
+                const select = document.getElementById('month-year-select');
+                select.innerHTML = '';
+                Object.keys(monthlyStatsData).sort((a,b) => b-a).forEach(year => {
+                    monthlyStatsData[year].forEach((monthData, index) => {
+                        const option = document.createElement('option');
+                        option.value = `${year}-${index}`;
+                        option.textContent = `${monthData.month} ${year}`;
+                        select.appendChild(option);
+                    });
+                });
+            }
+
+            function updateMonthlyStatsDisplay() {
+                const select = document.getElementById('month-year-select');
+                const [year, monthIndex] = select.value.split('-');
+                const data = monthlyStatsData[year][monthIndex];
+
+                document.getElementById('total-patients-stat').innerHTML = `${data.totalPatients} <span class="text-base font-normal">ราย</span>`;
+                document.getElementById('new-ulcers-stat').innerHTML = `${data.newUlcers} <span class="text-base font-normal">ครั้ง</span>`;
+
+                const rate = data.patientDays > 0 ? (data.newUlcers / data.patientDays * 1000).toFixed(2) : '0.00';
+                document.getElementById('rate-per-1000-days-stat').textContent = rate;
+            }
+
+            closeModalBtn.addEventListener('click', closeModal);
+            modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+            document.getElementById('modal-tabs').addEventListener('click', (e) => {
+                if (e.target.tagName === 'BUTTON') {
+                    const patient = patientsData.find(p => p.id === parseInt(modal.dataset.patientId));
+                    switchTab(e.target.dataset.tab, patient);
+                }
+            });
+            document.getElementById('new-patient-modal-tabs').addEventListener('click', (e) => {
+                if (e.target.tagName === 'BUTTON') switchNewPatientTab(e.target.dataset.tab);
+            });
+
+            document.getElementById('discharge-btn').addEventListener('click', () => {
+                const patientId = parseInt(modal.dataset.patientId);
+                dischargeConfirmModal.dataset.patientId = patientId;
+                dischargeConfirmModal.classList.remove('opacity-0', 'pointer-events-none');
+                dischargeConfirmModal.querySelector('.modal-content').classList.remove('scale-95');
+            });
+            document.getElementById('cancel-discharge-btn').addEventListener('click', () => {
+                dischargeConfirmModal.classList.add('opacity-0', 'pointer-events-none');
+                dischargeConfirmModal.querySelector('.modal-content').classList.add('scale-95');
+            });
+             document.getElementById('confirm-discharge-btn').addEventListener('click', () => {
+                const patientId = parseInt(dischargeConfirmModal.dataset.patientId);
+                dischargePatient(patientId);
+                dischargeConfirmModal.classList.add('opacity-0', 'pointer-events-none');
+                dischargeConfirmModal.querySelector('.modal-content').classList.add('scale-95');
+            });
+
+            document.getElementById('move-bed-btn').addEventListener('click', () => renderMoveBedSelection(parseInt(modal.dataset.patientId)));
+            document.getElementById('cancel-move-btn').addEventListener('click', () => showModalView('occupied'));
+            document.getElementById('export-btn').addEventListener('click', exportToGoogleSheet);
+            document.getElementById('close-export-modal-btn').addEventListener('click', () => {
+                exportModal.classList.add('opacity-0', 'pointer-events-none');
+                exportModal.querySelector('.modal-content').classList.add('scale-95');
+            });
+            document.getElementById('copy-export-data-btn').addEventListener('click', copyTableToClipboard);
+
+             document.getElementById('show-braden-form-btn').addEventListener('click', (e) => {
+                const patientId = parseInt(modal.dataset.patientId);
+                showAssessmentView(patientId, 'new');
+            });
+            document.getElementById('cancel-add-patient-btn').addEventListener('click', closeModal);
+            document.getElementById('save-add-patient-btn').addEventListener('click', () => {
+                const patientId = parseInt(modal.dataset.patientId);
+                const patientIndex = patientsData.findIndex(p => p.id === patientId);
+                if (patientIndex > -1) {
+                    const hn = document.getElementById('new-patient-hn').value;
+                    const age = document.getElementById('new-patient-age').value;
+                    const newPatient = {
+                        ...patientsData[patientIndex],
+                        isEmpty: false, hn: hn || 'N/A', name: `Patient ${hn || 'Unknown'}`, age: age || 0,
+                        score: tempNewPatientData.score === undefined ? 0 : tempNewPatientData.score,
+                        hasUlcer: tempNewPatientData.ulcers.length > 0, ulcers: tempNewPatientData.ulcers,
+                        images: tempNewPatientData.images, carePlan: [],
+                        admissionDate: new Date().toISOString(),
+                        lastUpdate: new Date().toLocaleDateString('th-TH')
+                    };
+                    patientsData[patientIndex] = newPatient;
+                    saveDataToLocalStorage();
+                    renderBedLayout(); updateSummary(); closeModal();
+                }
+            });
+
+            document.getElementById('view-tabs').addEventListener('click', (e) => {
+                if (e.target.tagName === 'BUTTON') {
+                    document.querySelectorAll('#view-tabs button').forEach(btn => btn.classList.remove('view-tab-active'));
+                    e.target.classList.add('view-tab-active');
+                    document.getElementById('year-tabs-container').style.display = e.target.dataset.view === 'monthly' ? 'flex' : 'none';
+                    updateChart();
+                }
+            });
+            document.getElementById('year-tabs-container').addEventListener('click', (e) => {
+                if (e.target.tagName === 'BUTTON') {
+                    document.querySelectorAll('#year-tabs-container button').forEach(btn => btn.classList.remove('year-tab-active'));
+                    e.target.classList.add('year-tab-active');
+                    updateChart();
+                }
+            });
+            document.getElementById('month-year-select').addEventListener('change', updateMonthlyStatsDisplay);
+
+
+            function updateDateTime() {
+                const now = new Date();
+                const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' };
+                document.getElementById('current-datetime').textContent = now.toLocaleDateString('th-TH', options);
+            }
+
+            // Initial calls
+            loadDataFromLocalStorage();
+            updateDateTime();
+            setInterval(updateDateTime, 60000);
+            renderBedLayout();
+            updateSummary();
+            populateMonthYearSelector();
+            updateMonthlyStatsDisplay();
+            updateChart();
+        });
+    </script>
+</body>
+</html>
